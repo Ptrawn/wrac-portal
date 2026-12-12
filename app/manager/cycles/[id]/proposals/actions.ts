@@ -128,6 +128,22 @@ export async function inviteContinuation(
   projectId: string,
 ): Promise<{ error?: string; newProposalId?: string }> {
   const supabase = await createClient();
+
+  // A closed cycle never takes new proposals. invite_continuation itself does
+  // not check cycle status, so refuse here: a continuation drafted into a
+  // closed (e.g. seeded historical) cycle could never be submitted.
+  const { data: cycleRow, error: cycleError } = await supabase
+    .from("cycles")
+    .select("status")
+    .eq("id", cycleId)
+    .single();
+  if (cycleError || !cycleRow) {
+    return { error: cycleError ? friendly(cycleError.message) : "Cycle not found." };
+  }
+  if ((cycleRow as { status: string }).status === "closed") {
+    return { error: "This cycle is closed. Invite continuations from the current cycle." };
+  }
+
   const { data, error } = await supabase.rpc("invite_continuation", {
     p_project_id: projectId,
     p_cycle_id: cycleId,

@@ -5,9 +5,17 @@
  * Clears all test data ahead of go-live: every cycle, proposal, review and
  * report, every uploaded test file, and every account except the KEEP list.
  *
- * Usage (from the repo root):
- *     node scripts/clear-test-data.mjs              # report only, deletes nothing
- *     node scripts/clear-test-data.mjs --execute    # actually delete
+ * !!! THE PORTAL NOW HOLDS LIVE DATA (real cycles, proposals, reviews, seeded
+ * !!! historical projects and real researcher accounts). Running this with
+ * !!! --execute destroys all of it. There is no undo.
+ *
+ * Usage (from the repo root). The acknowledgement flag is REQUIRED in both
+ * modes; without it the script refuses to run at all:
+ *     node scripts/clear-test-data.mjs --i-understand-this-deletes-all-live-data
+ *         # report only, deletes nothing
+ *     node scripts/clear-test-data.mjs --i-understand-this-deletes-all-live-data --execute
+ *         # prints the counts, then asks you to TYPE the Supabase project ref;
+ *         # deletes only if it matches
  *
  * It reads NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from
  * .env.local and uses the service role, so it bypasses RLS.
@@ -53,7 +61,10 @@
  */
 
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
 import { createClient } from "@supabase/supabase-js";
+
+const ACK_FLAG = "--i-understand-this-deletes-all-live-data";
 
 // The accounts that survive. Compared lowercased against auth emails.
 const KEEP_EMAILS = [
@@ -95,7 +106,34 @@ function loadEnv() {
       "Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in .env.local",
     );
   }
-  return createClient(url, key, { auth: { persistSession: false } });
+  return {
+    admin: createClient(url, key, { auth: { persistSession: false } }),
+    projectRef: new URL(url).hostname.split(".")[0],
+  };
+}
+
+/**
+ * Last gate before deleting: the operator must type the Supabase project ref
+ * (the first label of NEXT_PUBLIC_SUPABASE_URL's host). Refuses outright when
+ * stdin is not an interactive terminal, so the answer can't be piped in.
+ */
+async function confirmProjectRef(projectRef) {
+  if (!process.stdin.isTTY) {
+    console.error(
+      "\nRefusing to delete: stdin is not an interactive terminal, so the project ref can't be typed.",
+    );
+    return false;
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await rl.question(
+      "\nThis deletes ALL of the rows counted above, permanently.\n" +
+        "Type the Supabase project ref to continue (anything else aborts): ",
+    );
+    return answer.trim() === projectRef;
+  } finally {
+    rl.close();
+  }
 }
 
 async function countRows(admin, table) {
@@ -234,8 +272,17 @@ async function emptyBucket(admin, bucket) {
 }
 
 async function main() {
+  if (!process.argv.includes(ACK_FLAG)) {
+    console.error(
+      "REFUSING TO RUN. This script deletes all live portal data.\n" +
+        `If you really mean it, re-run with ${ACK_FLAG}\n` +
+        "(report only), adding --execute to actually delete.",
+    );
+    process.exitCode = 1;
+    return;
+  }
   const execute = process.argv.includes("--execute");
-  const admin = loadEnv();
+  const { admin, projectRef } = loadEnv();
 
   console.log(
     execute
@@ -263,6 +310,14 @@ async function main() {
     console.log(
       "\nNo changes made. Re-run with --execute to delete everything listed above.",
     );
+    return;
+  }
+
+  // The counts printed above are what would be deleted. Nothing goes until the
+  // operator types the project ref.
+  if (!(await confirmProjectRef(projectRef))) {
+    console.error("\nProject ref not confirmed — ABORTING, NOTHING DELETED.");
+    process.exitCode = 1;
     return;
   }
 

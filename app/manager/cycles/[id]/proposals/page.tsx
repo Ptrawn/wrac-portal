@@ -86,10 +86,14 @@ export default async function ManagerProposalsPage({
   const { data: summaryData } = await supabase.rpc("proposal_review_summary", {
     p_cycle_id: cycleId,
   });
-  const { data: candidateData, error: candidateError } = await supabase.rpc(
-    "list_continuation_candidates",
-    { p_cycle_id: cycleId },
-  );
+  // A closed cycle never offers continuations (the invite action refuses too),
+  // so don't even ask for candidates.
+  const cycleClosed = cycle.status === "closed";
+  const { data: candidateData, error: candidateError } = cycleClosed
+    ? { data: null, error: null }
+    : await supabase.rpc("list_continuation_candidates", {
+        p_cycle_id: cycleId,
+      });
   // The net pool comes from the RPC rather than a local (gross - ARC)
   // subtraction, so this header and the allocation screen can't drift apart.
   const { data: fundingSummaryData, error: fundingSummaryError } =
@@ -252,7 +256,12 @@ export default async function ManagerProposalsPage({
         {/* A failed candidates RPC used to render as "No projects are eligible",
             which is indistinguishable from a genuinely empty list — the exact
             confusion that cost diagnostic time. Show the failure instead. */}
-        {candidateError ? (
+        {cycleClosed ? (
+          <p className="text-sm text-muted-foreground">
+            This cycle is closed, so it doesn&apos;t offer continuations. Invite
+            them from the current cycle.
+          </p>
+        ) : candidateError ? (
           <Card>
             <CardHeader>
               <CardTitle className="text-xl">Continuation candidates</CardTitle>
